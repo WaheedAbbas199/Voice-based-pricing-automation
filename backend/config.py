@@ -52,8 +52,12 @@ class Settings:
     SECRET_KEY = _secret()
     HOST = os.getenv("HOST", "127.0.0.1")
     PORT = int(os.getenv("PORT", "8000"))
-    GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-    GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+    GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+    GROQ_WHISPER_MODEL = os.getenv(
+    "GROQ_WHISPER_MODEL",
+    "whisper-large-v3-turbo"
+    )
     ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@example.com").lower()
     ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "ChangeMe123!")
     SEED_DEMO_DATA = os.getenv("SEED_DEMO_DATA", "true").lower() in ("1", "true", "yes")

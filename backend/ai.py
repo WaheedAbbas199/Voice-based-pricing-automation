@@ -1,44 +1,96 @@
-"""Google Gemini integration: transcribes the audio and extracts order details in one call."""
-import json, logging, re
+
+"""Groq integration: transcribes audio and extracts order details."""
+
+import json
+import logging
+import re
+
 from .config import settings
 
 log = logging.getLogger("voxprice.ai")
-FIELDS = ["product", "category", "quantity", "unit", "location", "customer", "requirements", "delivery", "notes", "discount"]
-MIME = {"wav": "audio/wav", "mp3": "audio/mp3", "ogg": "audio/ogg", "oga": "audio/ogg", "flac": "audio/flac", "aac": "audio/aac",
-        "m4a": "audio/mp4", "mp4": "audio/mp4", "webm": "audio/webm"}
+
+FIELDS = [
+    "product", "category", "quantity", "unit", "location",
+    "customer", "requirements", "delivery", "notes", "discount"
+]
+
+MIME = {
+    "wav": "audio/wav",
+    "mp3": "audio/mpeg",
+    "ogg": "audio/ogg",
+    "oga": "audio/ogg",
+    "flac": "audio/flac",
+    "aac": "audio/aac",
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "webm": "audio/webm",
+}
 
 
 class AIError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
-        self.status, self.message = status, message
+        self.status = status
+        self.message = message
 
 
 def _client():
-    if not settings.GEMINI_API_KEY:
-        raise AIError(503, "Gemini is not configured. Add GEMINI_API_KEY to the .env file and restart main.py.")
+    if not settings.GROQ_API_KEY:
+        raise AIError(
+            503,
+            "Groq is not configured. Add GROQ_API_KEY to environment variables."
+        )
+
     try:
-        from google import genai
+        from openai import OpenAI
     except ImportError:
-        raise AIError(500, "The google-genai package is not installed. Run: pip install -r requirements.txt")
-    return genai.Client(api_key=settings.GEMINI_API_KEY)
+        raise AIError(
+            500,
+            "OpenAI SDK is missing. Install the openai package."
+        )
+
+    return OpenAI(
+        api_key=settings.GROQ_API_KEY,
+        base_url="https://api.groq.com/openai/v1"
+    )
 
 
 def _friendly(e: Exception) -> AIError:
-    t = str(e).lower()
-    log.error("Gemini call failed: %s", e)
-    if "429" in t or "quota" in t or "resource_exhausted" in t:
-        return AIError(429, "The Gemini quota was exceeded. Try again in a minute or check your Google AI plan.")
-    if "api key" in t or "api_key" in t or "401" in t or "403" in t or "permission" in t:
-        return AIError(502, "Gemini rejected the API key. Check GEMINI_API_KEY in the .env file.")
-    if "not found" in t or "404" in t:
-        return AIError(502, "The configured Gemini model was not found. Change the model name in CMS → AI (Gemini).")
-    return AIError(502, "The Gemini request failed. See the server console for details.")
+    message = str(e).lower()
+
+    log.error("Groq API call failed: %s", e)
+
+    if "429" in message or "rate limit" in message or "quota" in message:
+        return AIError(
+            429,
+            "Groq API rate limit exceeded. Please try again later."
+        )
+
+    if any(x in message for x in ["401", "403", "api key", "authentication"]):
+        return AIError(
+            502,
+            "Groq rejected the API key. Check GROQ_API_KEY."
+        )
+
+    if "404" in message or "model_not_found" in message:
+        return AIError(
+            502,
+            "Groq model not found. Check the configured model name."
+        )
+
+    return AIError(
+        502,
+        "Groq request failed. Check server logs for details."
+    )
 
 
 def _num(v, default=0.0):
     try:
-        return float(re.sub(r"[^\d.\-]", "", str(v))) if not isinstance(v, (int, float)) else float(v)
+        return (
+            float(re.sub(r"[^\d.\-]", "", str(v)))
+            if not isinstance(v, (int, float))
+            else float(v)
+        )
     except Exception:
         return default
 
@@ -46,52 +98,141 @@ def _num(v, default=0.0):
 def _clean(raw: str) -> dict:
     raw = raw.strip()
     raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
+
     try:
         data = json.loads(raw)
     except Exception:
-        m = re.search(r"\{.*\}", raw, re.S)
-        if not m:
-            raise AIError(502, "The AI returned an unreadable answer. Please try again.")
+        match = re.search(r"\{.*\}", raw, re.S)
+
+        if not match:
+            raise AIError(502, "The AI returned an unreadable answer.")
+
         try:
-            data = json.loads(m.group(0))
+            data = json.loads(match.group(0))
         except Exception:
-            raise AIError(502, "The AI returned an unreadable answer. Please try again.")
-    ex, conf = data.get("extracted") or {}, data.get("confidence") or {}
-    out = {k: ex.get(k, "") for k in FIELDS}
-    out["quantity"], out["discount"] = _num(out["quantity"]), max(0.0, min(100.0, _num(out["discount"])))
-    for k in FIELDS:
-        if k not in ("quantity", "discount"):
-            out[k] = str(out[k] or "")[:500]
-    c = {k: max(0.0, min(1.0, _num(conf.get(k), 0.5))) for k in FIELDS if k != "discount"}
-    return {"transcript": str(data.get("transcript", ""))[:5000], "extracted": out, "confidence": c}
+            raise AIError(502, "The AI returned invalid JSON.")
+
+    extracted = data.get("extracted") or {}
+    confidence = data.get("confidence") or {}
+
+    output = {key: extracted.get(key, "") for key in FIELDS}
+
+    output["quantity"] = _num(output["quantity"])
+    output["discount"] = max(
+        0.0, min(100.0, _num(output["discount"]))
+    )
+
+    for key in FIELDS:
+        if key not in ("quantity", "discount"):
+            output[key] = str(output[key] or "")[:500]
+
+    scores = {
+        key: max(0.0, min(1.0, _num(confidence.get(key), 0.5)))
+        for key in FIELDS
+        if key != "discount"
+    }
+
+    return {
+        "transcript": str(data.get("transcript", ""))[:5000],
+        "extracted": output,
+        "confidence": scores
+    }
 
 
 def extract(audio: bytes, filename: str, catalog_names: list[str], cfg: dict) -> dict:
     client = _client()
-    from google.genai import types
+
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "wav"
     mime = MIME.get(ext, "audio/wav")
-    prompt = (cfg.get("prompt") or "").replace("{catalog}", ", ".join(catalog_names) or "(empty)")
+
     try:
-        resp = client.models.generate_content(
-            model=cfg.get("model") or settings.GEMINI_MODEL,
-            contents=[prompt, types.Part.from_bytes(data=audio, mime_type=mime)],
-            config=types.GenerateContentConfig(response_mime_type="application/json",
-                                               temperature=float(cfg.get("temperature", 0.1))))
-        text = resp.text or ""
+        # Step 1: Convert audio into text using Groq Whisper
+        transcription = client.audio.transcriptions.create(
+            model=settings.GROQ_WHISPER_MODEL,
+            file=(filename, audio, mime),
+            response_format="text"
+        )
+
+        transcript = (
+            transcription.text
+            if hasattr(transcription, "text")
+            else str(transcription)
+        ).strip()
+
+        if not transcript:
+            raise AIError(
+                502,
+                "No speech detected. Please upload a clear audio recording."
+            )
+
+        # Step 2: Extract order information using Groq LLM
+        prompt = (cfg.get("prompt") or "").replace(
+            "{catalog}",
+            ", ".join(catalog_names) or "(empty)"
+        )
+
+        prompt += """
+
+IMPORTANT:
+The audio has already been transcribed.
+Use the transcript provided by the user message.
+Do not invent or translate information.
+Copy the transcript into the transcript field.
+Return ONLY valid JSON with the required extracted fields
+and confidence scores.
+"""
+
+        response = client.chat.completions.create(
+            model=settings.GROQ_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": prompt
+                },
+                {
+                    "role": "user",
+                    "content": f"Customer audio transcript:\n{transcript}"
+                }
+            ],
+            temperature=float(cfg.get("temperature", 0.1))
+        )
+
+        result = response.choices[0].message.content or ""
+
+        if not result.strip():
+            raise AIError(502, "Groq returned an empty response.")
+
+        cleaned = _clean(result)
+
+        # Keep the original Whisper transcription
+        cleaned["transcript"] = transcript[:5000]
+
+        return cleaned
+
     except AIError:
         raise
     except Exception as e:
         raise _friendly(e)
-    if not text.strip():
-        raise AIError(502, "Gemini returned an empty answer. The audio may be silent or too short.")
-    return _clean(text)
 
 
 def ping(cfg: dict) -> str:
     client = _client()
+
     try:
-        r = client.models.generate_content(model=cfg.get("model") or settings.GEMINI_MODEL, contents="Reply with the single word: OK")
-        return (r.text or "").strip()[:80]
+        response = client.chat.completions.create(
+            model=settings.GROQ_MODEL,
+            messages=[
+                {
+                    "role": "user",
+                    "content": "Reply with the single word: OK"
+                }
+            ],
+            temperature=0
+        )
+
+        return (
+            response.choices[0].message.content or ""
+        ).strip()[:80]
+
     except Exception as e:
         raise _friendly(e)

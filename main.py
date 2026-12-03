@@ -121,7 +121,7 @@ def main():
     say("\n" + "=" * 62 + "\n  VoxPrice is starting\n" + "=" * 62)
     say(f"  Open:      http://localhost:{port}")
     say(f"  Database:  {'SQLite file (data/voxprice.db)' if args.sqlite else 'PostgreSQL'}")
-    say(f"  Gemini:    {'key found (model ' + settings.GEMINI_MODEL + ')' if settings.GEMINI_API_KEY else 'NO KEY - set GEMINI_API_KEY in .env to enable voice processing'}")
+    say(f"  Groq:      {'key found (model ' + settings.GROQ_MODEL + ')' if settings.GROQ_API_KEY else 'NO KEY - set GROQ_API_KEY in .env to enable voice processing'}")
     say(f"  Admin:     {settings.ADMIN_EMAIL}  /  {settings.ADMIN_PASSWORD}   (change after first login)")
     say("  Stop:      Ctrl + C\n" + "=" * 62 + "\n")
     if not args.no_browser:
